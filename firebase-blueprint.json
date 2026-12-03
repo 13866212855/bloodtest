@@ -47,6 +47,10 @@
           "type": "number",
           "description": "Upper bound of general target range (TIR) in mmol/L."
         },
+        "pantryItems": {
+          "type": "array",
+          "description": "Optional list of serialized household pantry ingredient entries."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

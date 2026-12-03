@@ -282,6 +282,27 @@ export function RecordsTableView({
                           </>
                         )}
                       </div>
+                      {(rec.adminStatus === 'reviewed' || rec.adminStatus === 'flagged' || rec.adminNote) && (
+                        <div className="text-[11px] mt-1 truncate">
+                          <span
+                            className={
+                              rec.adminStatus === 'flagged'
+                                ? 'font-semibold text-amber-700'
+                                : 'font-semibold text-teal-700'
+                            }
+                          >
+                            {rec.adminStatus === 'flagged' ? '后台关注' : '已复核'}
+                          </span>
+                          {rec.adminNote && (
+                            <>
+                              <span aria-hidden="true" className="mx-1.5 text-slate-300">
+                                ·
+                              </span>
+                              <span className="text-slate-600">{rec.adminNote}</span>
+                            </>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3 pl-3 text-right whitespace-nowrap no-print">
                       {isConfirming ? (

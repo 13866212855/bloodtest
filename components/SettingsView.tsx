@@ -1,21 +1,29 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Check, CloudUpload, Database, RotateCcw, Trash2 } from 'lucide-react';
+import { Check, CloudUpload, Database, Plus, RotateCcw, Trash2, UtensilsCrossed } from 'lucide-react';
 import {
   DEFAULT_USER_SETTINGS,
   displayNumericValue,
   mgdlToMmol,
 } from '@/lib/glucose-utils';
-import type { GlucoseUnit, UserSettings } from '@/lib/types';
+import { PANTRY_CATEGORY_LABELS, QUICK_PANTRY_PRESETS } from '@/lib/pantry-utils';
+import type {
+  GlucoseUnit,
+  PantryCategory,
+  PantryIngredient,
+  UserSettings,
+} from '@/lib/types';
 
 interface SettingsViewProps {
   settings: UserSettings;
+  pantryIngredients: PantryIngredient[];
   isCloudMode: boolean;
   userEmail: string | null;
   localDraftCount: number;
   recordCount: number;
   onUpdateSettings: (partial: Partial<Omit<UserSettings, 'uid'>>) => Promise<void>;
+  onUpdatePantryIngredients: (items: PantryIngredient[]) => Promise<void>;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onImportLocalToCloud: () => Promise<number>;
@@ -73,11 +81,13 @@ export function SettingsView(props: SettingsViewProps) {
 
 function SettingsViewInner({
   settings,
+  pantryIngredients,
   isCloudMode,
   userEmail,
   localDraftCount,
   recordCount,
   onUpdateSettings,
+  onUpdatePantryIngredients,
   onSignIn,
   onSignOut,
   onImportLocalToCloud,
@@ -110,6 +120,12 @@ function SettingsViewInner({
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [confirmClearLocal, setConfirmClearLocal] = useState(false);
+
+  const [newIngredientName, setNewIngredientName] = useState('');
+  const [newIngredientCategory, setNewIngredientCategory] = useState<PantryCategory>('vegetable');
+  const [newIngredientAmount, setNewIngredientAmount] = useState('适量');
+  const [pantryFeedback, setPantryFeedback] = useState<string | null>(null);
+  const [savingPantry, setSavingPantry] = useState(false);
 
   const handleUnitChange = async (nextUnit: GlucoseUnit) => {
     setUnit(nextUnit);
@@ -156,19 +172,88 @@ function SettingsViewInner({
     }
   };
 
+  const handleAddCustomIngredient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = newIngredientName.trim().slice(0, 40);
+    if (!trimmedName) return;
+    if (pantryIngredients.some((item) => item.name === trimmedName)) {
+      setPantryFeedback(`「${trimmedName}」已在自家食材库中`);
+      return;
+    }
+    setSavingPantry(true);
+    setPantryFeedback(null);
+    try {
+      const nextItem: PantryIngredient = {
+        id: `ing_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        name: trimmedName,
+        category: newIngredientCategory,
+        amountText: newIngredientAmount.trim().slice(0, 30) || '适量',
+      };
+      await onUpdatePantryIngredients([nextItem, ...pantryIngredients]);
+      setNewIngredientName('');
+      setNewIngredientAmount('适量');
+      setPantryFeedback(`已添加自家食材：${trimmedName}`);
+    } finally {
+      setSavingPantry(false);
+    }
+  };
+
+  const handleToggleQuickPreset = async (preset: (typeof QUICK_PANTRY_PRESETS)[number]) => {
+    setSavingPantry(true);
+    setPantryFeedback(null);
+    try {
+      const exists = pantryIngredients.some((item) => item.name === preset.name);
+      if (exists) {
+        await onUpdatePantryIngredients(
+          pantryIngredients.filter((item) => item.name !== preset.name)
+        );
+        setPantryFeedback(`已移除：${preset.name}`);
+      } else {
+        const nextItem: PantryIngredient = {
+          id: `ing_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          name: preset.name,
+          category: preset.category,
+          amountText: preset.amountText,
+        };
+        await onUpdatePantryIngredients([nextItem, ...pantryIngredients]);
+        setPantryFeedback(`已加入自家食材库：${preset.name}`);
+      }
+    } finally {
+      setSavingPantry(false);
+    }
+  };
+
+  const handleRemoveIngredient = async (id: string) => {
+    setSavingPantry(true);
+    try {
+      await onUpdatePantryIngredients(pantryIngredients.filter((item) => item.id !== id));
+      setPantryFeedback('食材库已更新');
+    } finally {
+      setSavingPantry(false);
+    }
+  };
+
+  const handleUpdateAmount = async (id: string, nextAmount: string) => {
+    const cleaned = nextAmount.trim().slice(0, 30) || '适量';
+    await onUpdatePantryIngredients(
+      pantryIngredients.map((item) => (item.id === id ? { ...item, amountText: cleaned } : item))
+    );
+  };
+
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      {/* Left: Target range settings */}
-      <form
-        onSubmit={handleSaveTargets}
-        className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-6"
-      >
-        <div>
-          <h3 className="text-base font-semibold text-slate-900">个性化控糖目标与单位</h3>
-          <p className="text-xs text-slate-500 mt-1">
-            所有趋势图、达标率 (TIR) 与记录评估均以此目标区间为基准。建议遵循主治医师为您设定的个体化标准。
-          </p>
-        </div>
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left: Target range settings */}
+        <form
+          onSubmit={handleSaveTargets}
+          className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-6"
+        >
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">个人控糖目标与显示偏好</h3>
+            <p className="text-xs text-slate-500 mt-1">
+              所有趋势图、达标率 (TIR) 与记录评估均以此目标区间为基准。建议遵循主治医师为您设定的个体化标准。
+            </p>
+          </div>
 
         {/* Unit & Nickname */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -435,6 +520,177 @@ function SettingsViewInner({
           健康提示：本应用用于个人血糖日志记录与趋势统计分析，预估糖化血红蛋白（eA1c）与达标率仅供参考，不能替代医院检验或专业医生的临床诊疗建议。
         </div>
       </div>
+    </div>
+
+      {/* Bottom Full-Width Section: Household Pantry Ingredients */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <UtensilsCrossed className="w-4 h-4 text-teal-700 shrink-0" />
+              <h3 className="text-base font-semibold text-slate-900">自家常备食材库</h3>
+              <span className="text-xs font-mono tabular-nums text-slate-500">
+                （已配置 {pantryIngredients.length}/40 项）
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-1">
+              配置家中现有的米面杂粮、蔬菜、肉蛋奶等食材（如小米、大白菜、鸡蛋），系统在「三餐建议」中会优先基于这些现有食材为您制定早中晚三餐及精确克重。
+            </p>
+          </div>
+          {pantryFeedback && (
+            <span className="text-xs font-medium text-emerald-700 whitespace-nowrap">
+              {pantryFeedback}
+            </span>
+          )}
+        </div>
+
+        {/* Quick-add common staples */}
+        <div className="space-y-2">
+          <div className="text-xs font-medium text-slate-700">常用控糖食材快捷勾选</div>
+          <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-8 gap-2">
+            {QUICK_PANTRY_PRESETS.map((preset) => {
+              const selected = pantryIngredients.some((item) => item.name === preset.name);
+              return (
+                <button
+                  key={preset.name}
+                  type="button"
+                  disabled={savingPantry}
+                  onClick={() => handleToggleQuickPreset(preset)}
+                  className={`px-2.5 py-2 text-xs rounded-lg border text-left transition-colors flex items-center justify-between gap-1 ${
+                    selected
+                      ? 'bg-teal-50 border-teal-300 text-teal-900 font-medium'
+                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <span className="truncate">{preset.name}</span>
+                  <span className="text-[11px] text-slate-400 shrink-0">
+                    {selected ? '✓' : '+'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Custom add form */}
+        <form
+          onSubmit={handleAddCustomIngredient}
+          className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-3 border-t border-slate-100 items-end"
+        >
+          <div className="sm:col-span-5 space-y-1">
+            <label htmlFor="pantryName" className="block text-xs font-medium text-slate-700">
+              新增自家食材名称
+            </label>
+            <input
+              id="pantryName"
+              type="text"
+              maxLength={40}
+              value={newIngredientName}
+              onChange={(e) => setNewIngredientName(e.target.value)}
+              placeholder="例如：小米、大白菜、鸡胸肉、南瓜"
+              className="w-full px-3 py-2 text-sm text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+            />
+          </div>
+
+          <div className="sm:col-span-3 space-y-1">
+            <label htmlFor="pantryCat" className="block text-xs font-medium text-slate-700">
+              食材分类
+            </label>
+            <select
+              id="pantryCat"
+              value={newIngredientCategory}
+              onChange={(e) => setNewIngredientCategory(e.target.value as PantryCategory)}
+              className="w-full px-3 py-2 text-sm text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+            >
+              {(Object.keys(PANTRY_CATEGORY_LABELS) as PantryCategory[]).map((cat) => (
+                <option key={cat} value={cat}>
+                  {PANTRY_CATEGORY_LABELS[cat]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="sm:col-span-2 space-y-1">
+            <label htmlFor="pantryAmt" className="block text-xs font-medium text-slate-700">
+              现有存量/备注
+            </label>
+            <input
+              id="pantryAmt"
+              type="text"
+              maxLength={30}
+              value={newIngredientAmount}
+              onChange={(e) => setNewIngredientAmount(e.target.value)}
+              placeholder="如 500g / 2颗"
+              className="w-full px-3 py-2 text-sm text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+            />
+          </div>
+
+          <div className="sm:col-span-2">
+            <button
+              type="submit"
+              disabled={savingPantry || !newIngredientName.trim()}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              加入食材库
+            </button>
+          </div>
+        </form>
+
+        {/* Configured ingredients list */}
+        {pantryIngredients.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg bg-slate-50/50">
+            暂未配置自家常备食材，请从上方快捷勾选或手动添加。
+          </div>
+        ) : (
+          <div className="overflow-x-auto border border-slate-200 rounded-lg">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-medium">
+                  <th className="py-2.5 px-3">食材名称</th>
+                  <th className="py-2.5 px-3">分类</th>
+                  <th className="py-2.5 px-3">家中存量 / 备注</th>
+                  <th className="py-2.5 px-3 text-right">移除</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {pantryIngredients.map((item) => (
+                  <tr key={item.id} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-3 font-medium text-slate-900">{item.name}</td>
+                    <td className="py-2.5 px-3 text-slate-500">
+                      {PANTRY_CATEGORY_LABELS[item.category] ?? '其他'}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <input
+                        type="text"
+                        defaultValue={item.amountText}
+                        maxLength={30}
+                        onBlur={(e) => {
+                          if (e.target.value.trim() !== item.amountText) {
+                            void handleUpdateAmount(item.id, e.target.value);
+                          }
+                        }}
+                        aria-label={`${item.name} 存量`}
+                        className="w-36 px-2 py-1 text-xs font-mono text-slate-700 bg-white border border-slate-200 rounded focus:outline-none focus:border-teal-600"
+                      />
+                    </td>
+                    <td className="py-2.5 px-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveIngredient(item.id)}
+                        className="p-1 text-slate-400 hover:text-red-600 rounded transition-colors"
+                        aria-label={`移除 ${item.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

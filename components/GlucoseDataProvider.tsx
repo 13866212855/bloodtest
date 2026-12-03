@@ -24,15 +24,30 @@ import {
   sanitizeNote,
 } from '@/lib/glucose-utils';
 import { generateSampleGlucoseRecords } from '@/lib/sample-data';
+import {
+  DEFAULT_PANTRY_ITEMS,
+  parsePantryFromFirestore,
+  serializePantryForFirestore,
+} from '@/lib/pantry-utils';
 import type {
+  AdminHandleStatus,
   GlucoseRecord,
   GlucoseRecordInput,
   GlucoseUnit,
+  PantryIngredient,
+  ServerGlucoseRecord,
   UserSettings,
 } from '@/lib/types';
 
 const LOCAL_RECORDS_KEY = 'qingtang_local_records_v1';
 const LOCAL_SETTINGS_KEY = 'qingtang_local_settings_v1';
+const LOCAL_PANTRY_KEY = 'qingtang_local_pantry_v1';
+
+interface ServerRecordMeta {
+  adminStatus?: AdminHandleStatus;
+  adminNote?: string;
+  handledAtMs?: number | null;
+}
 
 interface GlucoseDataContextValue {
   user: User | null;
@@ -43,6 +58,7 @@ interface GlucoseDataContextValue {
   clearAuthError: () => void;
   records: GlucoseRecord[];
   settings: UserSettings;
+  pantryIngredients: PantryIngredient[];
   localDraftCount: number;
   signInWithGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
@@ -50,6 +66,7 @@ interface GlucoseDataContextValue {
   editRecord: (id: string, input: GlucoseRecordInput) => Promise<void>;
   removeRecord: (id: string) => Promise<void>;
   updateSettings: (partial: Partial<Omit<UserSettings, 'uid'>>) => Promise<void>;
+  updatePantryIngredients: (items: PantryIngredient[]) => Promise<void>;
   toggleUnit: (unit: GlucoseUnit) => Promise<void>;
   importSampleData: () => Promise<void>;
   importLocalRecordsToCloud: () => Promise<number>;
@@ -83,45 +100,134 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
 
   const [localRecords, setLocalRecords] = useState<GlucoseRecord[]>([]);
   const [localSettings, setLocalSettings] = useState<UserSettings>(makeDefaultLocalSettings);
+  const [pantryIngredients, setPantryIngredients] = useState<PantryIngredient[]>(DEFAULT_PANTRY_ITEMS);
+  const [serverMetaById, setServerMetaById] = useState<Record<string, ServerRecordMeta>>({});
   const [localInitialized, setLocalInitialized] = useState(false);
 
-  // Load local preview state on mount
+  const syncBatchToServer = useCallback(async (items: GlucoseRecord[], submitterName: string) => {
+    if (items.length === 0) return;
+    try {
+      const res = await fetch('/api/records', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          batch: items.map((r) => ({ ...r, submitterName })),
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { records?: ServerGlucoseRecord[] };
+        if (Array.isArray(data.records)) {
+          const map: Record<string, ServerRecordMeta> = {};
+          for (const sr of data.records) {
+            map[sr.id] = {
+              adminStatus: sr.adminStatus,
+              adminNote: sr.adminNote,
+              handledAtMs: sr.handledAtMs,
+            };
+          }
+          setServerMetaById(map);
+        }
+      }
+    } catch {
+      // Non-blocking server sync
+    }
+  }, []);
+
+  // Load local preview state + sync pantry & server record review metadata on mount
   useEffect(() => {
     testFirestoreConnection();
 
     let cancelled = false;
-    void Promise.resolve().then(() => {
+    void Promise.resolve().then(async () => {
       if (cancelled) return;
+      let loadedRecords: GlucoseRecord[] = [];
+      let loadedDisplayName = '本地试用用户';
+
       try {
         const savedSettingsRaw = window.localStorage.getItem(LOCAL_SETTINGS_KEY);
         if (savedSettingsRaw) {
           const parsed = JSON.parse(savedSettingsRaw) as Partial<UserSettings>;
-          setLocalSettings({
+          const mergedSettings = {
             ...makeDefaultLocalSettings(),
             ...parsed,
             uid: 'local_preview',
-          });
+          };
+          setLocalSettings(mergedSettings);
+          loadedDisplayName = mergedSettings.displayName || loadedDisplayName;
+        }
+
+        const savedPantryRaw = window.localStorage.getItem(LOCAL_PANTRY_KEY);
+        if (savedPantryRaw) {
+          const parsedPantry = JSON.parse(savedPantryRaw) as PantryIngredient[];
+          if (Array.isArray(parsedPantry)) {
+            setPantryIngredients(parsedPantry);
+          }
         }
 
         const savedRecordsRaw = window.localStorage.getItem(LOCAL_RECORDS_KEY);
         if (savedRecordsRaw) {
           const parsed = JSON.parse(savedRecordsRaw) as GlucoseRecord[];
           if (Array.isArray(parsed)) {
-            setLocalRecords(parsed.sort((a, b) => b.measuredAtMs - a.measuredAtMs));
+            loadedRecords = parsed.sort((a, b) => b.measuredAtMs - a.measuredAtMs);
+            setLocalRecords(loadedRecords);
           } else {
-            const sample = generateSampleGlucoseRecords();
-            setLocalRecords(sample);
-            window.localStorage.setItem(LOCAL_RECORDS_KEY, JSON.stringify(sample));
+            loadedRecords = generateSampleGlucoseRecords();
+            setLocalRecords(loadedRecords);
+            window.localStorage.setItem(LOCAL_RECORDS_KEY, JSON.stringify(loadedRecords));
           }
         } else {
-          const sample = generateSampleGlucoseRecords();
-          setLocalRecords(sample);
-          window.localStorage.setItem(LOCAL_RECORDS_KEY, JSON.stringify(sample));
+          loadedRecords = generateSampleGlucoseRecords();
+          setLocalRecords(loadedRecords);
+          window.localStorage.setItem(LOCAL_RECORDS_KEY, JSON.stringify(loadedRecords));
         }
       } catch {
-        setLocalRecords(generateSampleGlucoseRecords());
+        loadedRecords = generateSampleGlucoseRecords();
+        setLocalRecords(loadedRecords);
       } finally {
-        setLocalInitialized(true);
+        if (!cancelled) {
+          setLocalInitialized(true);
+        }
+      }
+
+      // Hydrate pantry & server review status from server API
+      try {
+        const pantryRes = await fetch('/api/pantry');
+        if (pantryRes.ok && !cancelled) {
+          const pantryData = (await pantryRes.json()) as { items?: PantryIngredient[] };
+          if (Array.isArray(pantryData.items) && pantryData.items.length > 0) {
+            setPantryIngredients(pantryData.items);
+            try {
+              window.localStorage.setItem(LOCAL_PANTRY_KEY, JSON.stringify(pantryData.items));
+            } catch {
+              // ignore quota
+            }
+          }
+        }
+      } catch {
+        // ignore network error
+      }
+
+      try {
+        const recRes = await fetch('/api/records');
+        if (recRes.ok && !cancelled) {
+          const recData = (await recRes.json()) as { records?: ServerGlucoseRecord[] };
+          const serverList = Array.isArray(recData.records) ? recData.records : [];
+          if (serverList.length === 0 && loadedRecords.length > 0) {
+            await syncBatchToServer(loadedRecords, loadedDisplayName);
+          } else {
+            const map: Record<string, ServerRecordMeta> = {};
+            for (const sr of serverList) {
+              map[sr.id] = {
+                adminStatus: sr.adminStatus,
+                adminNote: sr.adminNote,
+                handledAtMs: sr.handledAtMs,
+              };
+            }
+            setServerMetaById(map);
+          }
+        }
+      } catch {
+        // ignore network error
       }
     });
 
@@ -141,7 +247,7 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
       cancelled = true;
       unsubscribe();
     };
-  }, []);
+  }, [syncBatchToServer]);
 
   // Ensure parent user doc exists & subscribe to Firestore when authenticated
   useEffect(() => {
@@ -196,6 +302,15 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
             generalLow: Number(d.generalLow ?? DEFAULT_USER_SETTINGS.generalLow),
             generalHigh: Number(d.generalHigh ?? DEFAULT_USER_SETTINGS.generalHigh),
           });
+          const fsPantry = parsePantryFromFirestore(d.pantryItems);
+          if (fsPantry && fsPantry.length > 0) {
+            setPantryIngredients(fsPantry);
+            void fetch('/api/pantry', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ items: fsPantry }),
+            }).catch(() => {});
+          }
         }
       },
       (error) => {
@@ -229,6 +344,12 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
         list.sort((a, b) => b.measuredAtMs - a.measuredAtMs);
         setCloudRecords(list);
         setLoadingData(false);
+        if (list.length > 0) {
+          void syncBatchToServer(
+            list,
+            sanitizeDisplayName(user.displayName || user.email?.split('@')[0] || '云端用户')
+          );
+        }
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, recordsPath);
@@ -240,7 +361,7 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
       unsubSettings();
       unsubRecords();
     };
-  }, [authReady, user, localSettings.unit, localSettings.fastingLow, localSettings.fastingHigh, localSettings.postMealLow, localSettings.postMealHigh, localSettings.generalLow, localSettings.generalHigh]);
+  }, [authReady, user, localSettings.unit, localSettings.fastingLow, localSettings.fastingHigh, localSettings.postMealLow, localSettings.postMealHigh, localSettings.generalLow, localSettings.generalHigh, syncBatchToServer]);
 
   const persistLocalRecords = useCallback((next: GlucoseRecord[]) => {
     const sorted = [...next].sort((a, b) => b.measuredAtMs - a.measuredAtMs);
@@ -306,6 +427,11 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
       const sanitizedValue = clampValueMmol(input.valueMmol);
       const sanitizedNote = sanitizeNote(input.note);
       const measuredAtMs = Math.max(1, Math.round(input.measuredAtMs));
+      const submitterName =
+        user?.displayName ||
+        user?.email?.split('@')[0] ||
+        localSettings.displayName ||
+        '控糖用户';
 
       if (!user) {
         const newRec: GlucoseRecord = {
@@ -318,8 +444,16 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
           mealLevel: input.mealLevel,
           exerciseLevel: input.exerciseLevel,
           medicationTaken: Boolean(input.medicationTaken),
+          adminStatus: 'pending',
+          adminNote: '',
+          handledAtMs: null,
         };
         persistLocalRecords([newRec, ...localRecords]);
+        void fetch('/api/records', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...newRec, submitterName }),
+        }).catch(() => {});
         return;
       }
 
@@ -339,11 +473,27 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        void fetch('/api/records', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: recordId,
+            uid: user.uid,
+            valueMmol: sanitizedValue,
+            context: input.context,
+            measuredAtMs,
+            note: sanitizedNote,
+            mealLevel: input.mealLevel,
+            exerciseLevel: input.exerciseLevel,
+            medicationTaken: Boolean(input.medicationTaken),
+            submitterName,
+          }),
+        }).catch(() => {});
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [user, localRecords, persistLocalRecords, ensureParentUserDocForWrite]
+    [user, localRecords, localSettings.displayName, persistLocalRecords, ensureParentUserDocForWrite]
   );
 
   const editRecord = useCallback(
@@ -351,6 +501,11 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
       const sanitizedValue = clampValueMmol(input.valueMmol);
       const sanitizedNote = sanitizeNote(input.note);
       const measuredAtMs = Math.max(1, Math.round(input.measuredAtMs));
+      const submitterName =
+        user?.displayName ||
+        user?.email?.split('@')[0] ||
+        localSettings.displayName ||
+        '控糖用户';
 
       if (!user) {
         const updated = localRecords.map((item) =>
@@ -368,6 +523,21 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
             : item
         );
         persistLocalRecords(updated);
+        void fetch(`/api/records/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            uid: 'local_preview',
+            valueMmol: sanitizedValue,
+            context: input.context,
+            measuredAtMs,
+            note: sanitizedNote,
+            mealLevel: input.mealLevel,
+            exerciseLevel: input.exerciseLevel,
+            medicationTaken: Boolean(input.medicationTaken),
+            submitterName,
+          }),
+        }).catch(() => {});
         return;
       }
 
@@ -383,23 +553,40 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
           medicationTaken: Boolean(input.medicationTaken),
           updatedAt: serverTimestamp(),
         });
+        void fetch(`/api/records/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            uid: user.uid,
+            valueMmol: sanitizedValue,
+            context: input.context,
+            measuredAtMs,
+            note: sanitizedNote,
+            mealLevel: input.mealLevel,
+            exerciseLevel: input.exerciseLevel,
+            medicationTaken: Boolean(input.medicationTaken),
+            submitterName,
+          }),
+        }).catch(() => {});
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [user, localRecords, persistLocalRecords]
+    [user, localRecords, localSettings.displayName, persistLocalRecords]
   );
 
   const removeRecord = useCallback(
     async (id: string) => {
       if (!user) {
         persistLocalRecords(localRecords.filter((item) => item.id !== id));
+        void fetch(`/api/records/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
         return;
       }
 
       const path = `users/${user.uid}/glucoseRecords/${id}`;
       try {
         await deleteDoc(doc(db, 'users', user.uid, 'glucoseRecords', id));
+        void fetch(`/api/records/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, path);
       }
@@ -470,6 +657,42 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
     [user, cloudSettings, localSettings, persistLocalSettings]
   );
 
+  const updatePantryIngredients = useCallback(
+    async (items: PantryIngredient[]) => {
+      const trimmed = items.slice(0, 40);
+      setPantryIngredients(trimmed);
+      try {
+        window.localStorage.setItem(LOCAL_PANTRY_KEY, JSON.stringify(trimmed));
+      } catch {
+        // ignore quota
+      }
+
+      try {
+        await fetch('/api/pantry', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: trimmed }),
+        });
+      } catch {
+        // ignore network error
+      }
+
+      if (user) {
+        const path = `users/${user.uid}`;
+        try {
+          await ensureParentUserDocForWrite(user);
+          await updateDoc(doc(db, 'users', user.uid), {
+            pantryItems: serializePantryForFirestore(trimmed),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, path);
+        }
+      }
+    },
+    [user, ensureParentUserDocForWrite]
+  );
+
   const toggleUnit = useCallback(
     async (unit: GlucoseUnit) => {
       await updateSettings({ unit });
@@ -481,6 +704,7 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
     const sample = generateSampleGlucoseRecords();
     if (!user) {
       persistLocalRecords(sample);
+      void syncBatchToServer(sample, localSettings.displayName || '本地试用用户');
       return;
     }
 
@@ -508,7 +732,7 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, path);
     }
-  }, [user, persistLocalRecords, ensureParentUserDocForWrite]);
+  }, [user, localSettings.displayName, persistLocalRecords, ensureParentUserDocForWrite, syncBatchToServer]);
 
   const importLocalRecordsToCloud = useCallback(async (): Promise<number> => {
     if (!user) return 0;
@@ -554,9 +778,18 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
   );
 
   const activeRecords = useMemo(() => {
-    if (user) return cloudRecords;
-    return localInitialized ? localRecords : [];
-  }, [user, cloudRecords, localInitialized, localRecords]);
+    const base = user ? cloudRecords : localInitialized ? localRecords : [];
+    return base.map((rec) => {
+      const meta = serverMetaById[rec.id];
+      if (!meta) return rec;
+      return {
+        ...rec,
+        adminStatus: meta.adminStatus ?? rec.adminStatus,
+        adminNote: meta.adminNote ?? rec.adminNote,
+        handledAtMs: meta.handledAtMs ?? rec.handledAtMs,
+      };
+    });
+  }, [user, cloudRecords, localInitialized, localRecords, serverMetaById]);
 
   const activeSettings = useMemo(() => {
     if (user && cloudSettings) return cloudSettings;
@@ -579,6 +812,7 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
     clearAuthError,
     records: activeRecords,
     settings: activeSettings,
+    pantryIngredients,
     localDraftCount,
     signInWithGoogle,
     signOutUser,
@@ -586,6 +820,7 @@ export function GlucoseDataProvider({ children }: { children: React.ReactNode })
     editRecord,
     removeRecord,
     updateSettings,
+    updatePantryIngredients,
     toggleUnit,
     importSampleData,
     importLocalRecordsToCloud,

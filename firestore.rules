@@ -50,6 +50,7 @@ service cloud.firestore {
           'postMealHigh',
           'generalLow',
           'generalHigh',
+          'pantryItems',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -82,6 +83,11 @@ service cloud.firestore {
         data.generalHigh is number &&
         data.generalHigh > data.generalLow &&
         data.generalHigh <= 35.0 &&
+        (!('pantryItems' in data.keys()) || (
+          data.pantryItems is list &&
+          data.pantryItems.size() <= 40 &&
+          (data.pantryItems.size() == 0 || (data.pantryItems[0] is string && data.pantryItems[0].size() <= 60))
+        )) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -174,6 +180,7 @@ service cloud.firestore {
             'postMealHigh',
             'generalLow',
             'generalHigh',
+            'pantryItems',
             'updatedAt'
           ])
         );

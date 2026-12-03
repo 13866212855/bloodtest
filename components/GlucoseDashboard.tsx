@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Plus, Cloud, LogIn, X, CloudUpload } from 'lucide-react';
+import { Plus, Cloud, LogIn, X, CloudUpload, UtensilsCrossed, ArrowRight } from 'lucide-react';
 import { useGlucoseData } from './GlucoseDataProvider';
 import { RecordModal } from './RecordModal';
 import { GlucoseTrendChart } from './GlucoseTrendChart';
@@ -10,6 +10,7 @@ import { ModalDayChart } from './ModalDayChart';
 import { ContextBreakdownPanel } from './ContextBreakdownPanel';
 import { RecordsTableView } from './RecordsTableView';
 import { SettingsView } from './SettingsView';
+import { MealPlanView } from './MealPlanView';
 import {
   computeGlucoseSummary,
   displayNumericValue,
@@ -22,13 +23,14 @@ import {
 } from '@/lib/glucose-utils';
 import type { DateRangeOption, GlucoseRecord, GlucoseRecordInput } from '@/lib/types';
 
-type ActiveTab = 'overview' | 'analytics' | 'records' | 'settings';
+type ActiveTab = 'overview' | 'analytics' | 'meals' | 'records' | 'settings';
 
 const NAV_TABS: { id: ActiveTab; label: string }[] = [
   { id: 'overview', label: '总览看板' },
   { id: 'analytics', label: '趋势分析' },
+  { id: 'meals', label: '三餐建议' },
   { id: 'records', label: '记录明细' },
-  { id: 'settings', label: '控糖设置' },
+  { id: 'settings', label: '个人设置' },
 ];
 
 const DATE_RANGES: { id: DateRangeOption; label: string }[] = [
@@ -48,6 +50,7 @@ export function GlucoseDashboard() {
     clearAuthError,
     records,
     settings,
+    pantryIngredients,
     localDraftCount,
     signInWithGoogle,
     signOutUser,
@@ -55,6 +58,7 @@ export function GlucoseDashboard() {
     editRecord,
     removeRecord,
     updateSettings,
+    updatePantryIngredients,
     toggleUnit,
     importSampleData,
     importLocalRecordsToCloud,
@@ -246,7 +250,7 @@ export function GlucoseDashboard() {
           </div>
 
           {/* Right Controls: Unit Switcher & Date Range */}
-          {activeTab !== 'settings' && (
+          {activeTab !== 'settings' && activeTab !== 'meals' && (
             <div className="flex flex-wrap items-center gap-3">
               {/* Unit toggle */}
               <div
@@ -526,6 +530,46 @@ export function GlucoseDashboard() {
                     settings={settings}
                     onSelectRecord={openEditModal}
                   />
+
+                  {/* Concise Daily 3-Meal Plan Banner */}
+                  <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 no-print">
+                    <div className="flex items-start gap-3">
+                      <div className="p-2 rounded-lg bg-teal-50 text-teal-700 shrink-0">
+                        <UtensilsCrossed className="w-4 h-4" />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-sm font-semibold text-slate-900">
+                          每日稳糖三餐建议 · 已关联 {pantryIngredients.length} 种自家常备食材
+                        </div>
+                        <p className="text-xs text-slate-500">
+                          当前食材库包含
+                          {pantryIngredients
+                            .slice(0, 4)
+                            .map((i) => i.name)
+                            .join('、')}
+                          {pantryIngredients.length > 4 ? ' 等' : ''}，可生成精确到克重的早中晚三餐食谱。
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('settings')}
+                        className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        调整自家食材
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('meals')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        查看三餐建议
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
                   <RecordsTableView
                     records={rangedRecords}
                     settings={settings}
@@ -558,6 +602,16 @@ export function GlucoseDashboard() {
                 </div>
               )}
 
+              {activeTab === 'meals' && (
+                <MealPlanView
+                  pantryIngredients={pantryIngredients}
+                  settings={settings}
+                  avgMmol={summary.count > 0 ? summary.avgMmol : null}
+                  highPct={summary.elevatedPct + summary.highPct}
+                  onGoToSettings={() => setActiveTab('settings')}
+                />
+              )}
+
               {activeTab === 'records' && (
                 <RecordsTableView
                   records={rangedRecords}
@@ -571,11 +625,13 @@ export function GlucoseDashboard() {
               {activeTab === 'settings' && (
                 <SettingsView
                   settings={settings}
+                  pantryIngredients={pantryIngredients}
                   isCloudMode={isCloudMode}
                   userEmail={user?.email ?? null}
                   localDraftCount={localDraftCount}
                   recordCount={records.length}
                   onUpdateSettings={updateSettings}
+                  onUpdatePantryIngredients={updatePantryIngredients}
                   onSignIn={signInWithGoogle}
                   onSignOut={signOutUser}
                   onImportLocalToCloud={importLocalRecordsToCloud}
